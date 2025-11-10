@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Simple 3-Tier AWS Architecture: EC2 in public subnet, RDS in private subnet, S3 bucket.
+
+Parameters:
+
+  KeyName:
+    Type: String
+    Description: "Existing EC2 KeyPair name for SSH access"
+    AllowedPattern: "^[A-Za-z0-9-_]+$"
+    ConstraintDescription: "KeyPair name must contain only letters, numbers, - or _"
+
+  EnvironmentType:
+    Type: CommaDelimitedList
+    Description: "Comma-separated list like dev,prod; selects first for EC2 Name tag"
+    Default: "dev,prod"
+
+  DBName:
+    Type: String
+    Description: "Database name"
+    Default: myappdb
+
+  DBUser:
+    Type: String
+    Description: "Database master username"
+    Default: "F-i-R-A-S"
+
+  DBPassword:
+    Type: String
+    Description: "Database master password"
+    NoEcho: true
+
+Resources:
+
+  FirasVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-vpc"
+
+  FirasPublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref FirasVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-public-subnet"
+
+  FirasPrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref FirasVPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-private-subnet"
+
+  FirasInternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-igw"
+
+  FirasAttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref FirasVPC
+      InternetGatewayId: !Ref FirasInternetGateway
+
+  FirasPublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref FirasVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-public-rt"
+
+  FirasPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: FirasAttachGateway
+    Properties:
+      RouteTableId: !Ref FirasPublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref FirasInternetGateway
+
+  FirasPublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref FirasPublicSubnet
+      RouteTableId: !Ref FirasPublicRouteTable
+
+  FirasEC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Allow SSH and HTTP"
+      VpcId: !Ref FirasVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-ec2-sg"
+
+  FirasRDSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Allow MySQL from EC2 only"
+      VpcId: !Ref FirasVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref FirasEC2SecurityGroup
+
+  FirasDBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: "Private subnet for RDS"
+      SubnetIds:
+        - !Ref FirasPrivateSubnet
+
+  FirasRDS:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBName: !Ref DBName
+      AllocatedStorage: '20'
+      DBInstanceClass: db.t3.micro
+      Engine: mysql
+      MasterUsername: !Ref DBUser
+      MasterUserPassword: !Ref DBPassword
+      VPCSecurityGroups:
+        - !Ref FirasRDSSecurityGroup
+      DBSubnetGroupName: !Ref FirasDBSubnetGroup
+      PubliclyAccessible: false
+
+  FirasBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-bucket"
+
+  FirasInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: ami-00e15f0027b9bf02b
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      SubnetId: !Ref FirasPublicSubnet
+      SecurityGroupIds:
+        - !Ref FirasEC2SecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "FirasInstance-${Fn::Select [0, !Ref EnvironmentType]}"
+
+Outputs:
+
+  InstanceId:
+    Description: "EC2 Instance ID"
+    Value: !Ref FirasInstance
+
+  InstancePublicIp:
+    Description: "Public IP of EC2"
+    Value: !GetAtt FirasInstance.PublicIp
+
+  S3BucketName:
+    Description: "S3 Bucket Name"
+    Value: !Ref FirasBucket
+
+  VpcId:
+    Description: "VPC ID"
+    Value: !Ref FirasVPC
